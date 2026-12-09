@@ -32,7 +32,7 @@ env:
 
 jobs:
   macOS-arm64-metal:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     permissions:
       contents: write
 
@@ -44,7 +44,7 @@ jobs:
         id: version
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
-          TAG="turboquant-${SHORT_SHA}"
+          TAG="$(tr -d '[:space:]' < TURBOQUANT_VERSION)-${SHORT_SHA}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
@@ -81,6 +81,9 @@ jobs:
           sysctl -a
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ARM_ARCH=armv8.4-a+dotprod \
             -DBUILD_SHARED_LIBS=OFF \
             -DLLAMA_CURL=OFF \
             -DLLAMA_OPENSSL=OFF \
@@ -192,7 +195,7 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "TurboQuant nightly (${{ steps.version.outputs.short_sha }})"
+          name: "TurboQuant nightly ${{ steps.version.outputs.tag }}"
           append_body: true
           body: |
             ## TurboQuant KV Cache — macOS ARM64 (Metal)

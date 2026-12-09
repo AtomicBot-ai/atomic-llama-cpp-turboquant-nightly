@@ -255,6 +255,21 @@ typedef struct {
 } block_q8_0;
 static_assert(sizeof(block_q8_0) == sizeof(ggml_half) + QK8_0, "wrong q8_0 block size/padding");
 
+// Q8_CR / Q5_CR: same block layout as Q8_0 / Q5_0, but the blocks encode a
+// tensor rotated along rows in groups of QK8_CR with the normalized
+// Kronecker-Hadamard matrix (see ggml-quants.c). mul_mat must rotate the other
+// operand the same way before the dot products.
+#define QK8_CR 256
+typedef struct {
+    block_q8_0 blocks[QK8_CR/QK8_0];
+} block_q8_cr;
+static_assert(sizeof(block_q8_cr) == QK8_CR/QK8_0*(sizeof(ggml_half) + QK8_0), "wrong q8_cr block size/padding");
+
+typedef struct {
+    block_q5_0 blocks[QK8_CR/QK5_0];
+} block_q5_cr;
+static_assert(sizeof(block_q5_cr) == QK8_CR/QK5_0*(sizeof(ggml_half) + sizeof(uint32_t) + QK5_0/2), "wrong q5_cr block size/padding");
+
 #define QK8_1 32
 typedef struct {
     GGML_EXTENSION union {
@@ -410,6 +425,7 @@ typedef struct {
 } block_q3_K;
 static_assert(sizeof(block_q3_K) == sizeof(ggml_half) + QK_K / 4 + QK_K / 8 + 12, "wrong q3_K block size/padding");
 
+
 // 4-bit quantization
 // 8 blocks of 32 elements each
 // weight is represented as x = a * q + b
@@ -456,6 +472,11 @@ typedef struct {
     ggml_half d;             // super-block scale
 } block_q6_K;
 static_assert(sizeof(block_q6_K) == sizeof(ggml_half) + QK_K / 16 + 3*QK_K/4, "wrong q6_K block size/padding");
+
+// Q6_CR: same block layout as Q6_K, but the block encodes a ConvRot-rotated group of QK_K weights.
+// QK_K == QK8_CR == 256, so one block_q6_K is exactly one ConvRot group.
+typedef block_q6_K block_q6_cr;
+static_assert(sizeof(block_q6_cr) == sizeof(ggml_half) + QK_K / 16 + 3*QK_K/4, "wrong q6_cr block size/padding");
 
 // This is only used for intermediate quantization and dot products
 typedef struct {
@@ -1211,6 +1232,10 @@ GGML_TABLE_BEGIN(int8_t, kvalues_iq4nl, 16)
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
 GGML_TABLE_END()
 
+GGML_TABLE_BEGIN(int8_t, kvalues_tq4, 16)
+    -127, -96, -75, -58, -44, -31, -18, -6, 6, 18, 31, 44, 58, 75, 96, 127,
+GGML_TABLE_END()
+
 // e2m1 values (doubled), shared by MXFP4 and NVFP4
 // ref: https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf
 GGML_TABLE_BEGIN(int8_t, kvalues_fp4, 16)
@@ -1221,7 +1246,7 @@ GGML_TABLE_END()
 #define NGRID_IQ1S 2048
 #define IQ1S_DELTA 0.125f
 #define IQ1M_DELTA 0.125f
-#if defined(GGML_COMMON_IMPL_C)
+#if defined(GGML_COMMON_IMPL_C) || defined(GGML_COMMON_IMPL_CPP)
 GGML_TABLE_BEGIN(uint64_t, iq1s_grid, NGRID_IQ1S)
     0xffffffffffffffff, 0xffffffffffffff01, 0xffffffffffff0000, 0xffffffffffff01ff,
     0xffffffffffff0101, 0xffffffffff00ff00, 0xffffffffff000000, 0xffffffffff01ffff,

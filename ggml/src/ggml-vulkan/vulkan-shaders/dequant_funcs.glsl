@@ -16,8 +16,9 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
                 data_a[a_offset + ib + 2], data_a[a_offset + ib + 3]);
 }
 vec4 dequantize4_2aligned(uint ib, uint iqs, uint a_offset) {
-    return vec4(data_a[a_offset + ib    ], data_a[a_offset + ib + 1],
-                data_a[a_offset + ib + 2], data_a[a_offset + ib + 3]);
+    const vec2 a = data_a_packed64[(a_offset + ib)/2];
+    const vec2 b = data_a_packed64[(a_offset + ib)/2 + 1];
+    return vec4(a, b);
 }
 
 #endif
@@ -543,9 +544,35 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 }
 #endif
 
+#if defined(DATA_A_F8_E4M3)
+FLOAT_TYPE dequantize1(uint ib, uint iqs, uint a_offset) {
+    return FLOAT_TYPE(e4m3_to_fp32(data_a[a_offset + ib + iqs]));
+}
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint idx = a_offset + ib + iqs;
+    return vec2(e4m3_to_fp32(data_a[idx]), e4m3_to_fp32(data_a[idx + 1]));
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    const uint idx = a_offset + ib + iqs;
+    return vec4(e4m3_to_fp32(data_a[idx    ]), e4m3_to_fp32(data_a[idx + 1]),
+                e4m3_to_fp32(data_a[idx + 2]), e4m3_to_fp32(data_a[idx + 3]));
+}
+vec4 dequantize4_2aligned(uint ib, uint iqs, uint a_offset) {
+    const uint idx = a_offset + ib + iqs;
+    return vec4(e4m3_to_fp32(data_a[idx    ]), e4m3_to_fp32(data_a[idx + 1]),
+                e4m3_to_fp32(data_a[idx + 2]), e4m3_to_fp32(data_a[idx + 3]));
+}
+#endif
+
 #if defined(DATA_A_F32) || defined(DATA_A_F16) || defined(DATA_A_BF16)
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(0, 0);
+}
+#endif
+
+#if defined(DATA_A_F8_E4M3)
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(1.0, 0.0);
 }
 #endif
 
@@ -605,6 +632,35 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
 }
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(1, 0);
+}
+#endif
+
+#if defined(DATA_A_TQ1_0)
+float tq1_0_val(uint ib, uint e, uint a_offset) {
+    const uint bidx = tq1_0_byte_of(e);
+    const uint qbyte = uint(bidx < 48u ? data_a[a_offset + ib].qs[bidx]
+                                       : data_a[a_offset + ib].qh[bidx - 48u]);
+    return float(tq1_0_trit(qbyte, tq1_0_digit_of(e))) - 1.0;
+}
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    return vec2(tq1_0_val(ib, iqs, a_offset), tq1_0_val(ib, iqs + 1u, a_offset));
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(float(data_a[a_offset + ib].d), 0);
+}
+#endif
+
+#if defined(DATA_A_TQ2_0)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    // elem e -> byte qs[(e/128)*32 + e%32], bits 2*((e%128)/32); w = q - 1 (d applied via get_dm)
+    const uint qsi   = (iqs / 128) * 32 + (iqs % 32);  // iqs even -> qsi, qsi+1 in same group/level
+    const uint shift = 2 * ((iqs % 128) / 32);
+
+    const uvec2 qs = uvec2(data_a[a_offset + ib].qs[qsi], data_a[a_offset + ib].qs[qsi + 1]);
+    return vec2((qs >> shift) & 3) - 1.0;
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(float(data_a[a_offset + ib].d), 0);
 }
 #endif
 
@@ -730,8 +786,8 @@ vec2 get_dm(uint ib, uint a_offset) {
 vec2 dequantize(uint ib, uint iqs, uint a_offset) {
     // PolarQuant 3-bit centroids (Lloyd-Max for Gaussian)
     const float centroids[8] = float[8](
-        -0.190685, -0.117832, -0.065717, -0.021460,
-         0.021460,  0.065717,  0.117832,  0.190685
+        -0.190207, -0.118786, -0.066822, -0.021663,
+         0.021663,  0.066822,  0.118786,  0.190207
     );
 
     // iqs is the element index within the block (0..31), we decode 2 consecutive elements
@@ -753,9 +809,105 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
     return vec2(centroids[idx0], centroids[idx1]);
 }
 vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
-    vec2 v0 = dequantize(ib, iqs, a_offset);
-    vec2 v1 = dequantize(ib, iqs + 2, a_offset);
-    return vec4(v0.x, v0.y, v1.x, v1.y);
+    // Optimized path for the vec4 case: iqs%4==0 (guaranteed by every caller,
+    // see flash_attn_dequant.glsl), so elements iqs..iqs+3 share a single qs
+    // byte (4 per byte) and a single signs byte (iqs/8 constant over the range).
+    // One qs load + one signs load instead of two of each via dequantize().
+    const float centroids[8] = float[8](
+        -0.190207, -0.118786, -0.066822, -0.021663,
+         0.021663,  0.066822,  0.118786,  0.190207
+    );
+
+    const uint qs_byte  = uint(data_a[a_offset + ib].qs[iqs / 4]);
+    const uint sgn_byte = uint(data_a[a_offset + ib].signs[iqs / 8]);
+    const uint base = iqs & 0x7u;
+
+    const uint idx0 = ((qs_byte     ) & 0x3) | (((sgn_byte >> (base    )) & 0x1u) << 2);
+    const uint idx1 = ((qs_byte >> 2) & 0x3) | (((sgn_byte >> (base + 1)) & 0x1u) << 2);
+    const uint idx2 = ((qs_byte >> 4) & 0x3) | (((sgn_byte >> (base + 2)) & 0x1u) << 2);
+    const uint idx3 = ((qs_byte >> 6) & 0x3) | (((sgn_byte >> (base + 3)) & 0x1u) << 2);
+
+    return vec4(centroids[idx0], centroids[idx1], centroids[idx2], centroids[idx3]);
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(float(data_a[a_offset + ib].norm), 0);
+}
+#endif
+
+#if defined(DATA_A_TURBO2_0)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    // 2-bit centroids, must match CENTROIDS_2BIT in ggml/src/ggml-turbo-quant.c
+    const float centroids[4] = float[4](-0.133462, -0.039994, 0.039994, 0.133462);
+
+    // iqs is the element index within the block (0..127), decode 2 consecutive elements
+    const uint j0 = iqs;
+    const uint j1 = iqs + 1;
+
+    const uint idx0 = (uint(data_a[a_offset + ib].qs[j0 / 4]) >> ((j0 % 4) * 2)) & 0x3;
+    const uint idx1 = (uint(data_a[a_offset + ib].qs[j1 / 4]) >> ((j1 % 4) * 2)) & 0x3;
+
+    return vec2(centroids[idx0], centroids[idx1]);
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    // Optimized path for the vec4 case: iqs%4==0 (guaranteed by every caller),
+    // so elements iqs..iqs+3 share a single qs byte (4 per byte). One qs load
+    // instead of two via dequantize().
+    const float centroids[4] = float[4](-0.133462, -0.039994, 0.039994, 0.133462);
+
+    const uint qs_byte = uint(data_a[a_offset + ib].qs[iqs / 4]);
+
+    const uint idx0 = (qs_byte     ) & 0x3;
+    const uint idx1 = (qs_byte >> 2) & 0x3;
+    const uint idx2 = (qs_byte >> 4) & 0x3;
+    const uint idx3 = (qs_byte >> 6) & 0x3;
+
+    return vec4(centroids[idx0], centroids[idx1], centroids[idx2], centroids[idx3]);
+}
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(float(data_a[a_offset + ib].norm), 0);
+}
+#endif
+
+#if defined(DATA_A_TURBO4_0)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    // 4-bit centroids, must match CENTROIDS_4BIT in ggml/src/ggml-turbo-quant.c
+    const float centroids[16] = float[16](
+        -0.241529, -0.182877, -0.143016, -0.111036,
+        -0.083292, -0.058050, -0.034299, -0.011349,
+         0.011349,  0.034299,  0.058050,  0.083292,
+         0.111036,  0.143016,  0.182877,  0.241529
+    );
+
+    // iqs is the element index within the block (0..127), decode 2 consecutive elements
+    // packed 2 per byte (nibble-packed)
+    const uint j0 = iqs;
+    const uint j1 = iqs + 1;
+
+    const uint idx0 = (uint(data_a[a_offset + ib].qs[j0 / 2]) >> ((j0 % 2) * 4)) & 0xF;
+    const uint idx1 = (uint(data_a[a_offset + ib].qs[j1 / 2]) >> ((j1 % 2) * 4)) & 0xF;
+
+    return vec2(centroids[idx0], centroids[idx1]);
+}
+vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
+    // Optimized path for the vec4 case: iqs%4==0 (guaranteed by every caller),
+    // so elements iqs..iqs+3 span exactly 2 consecutive qs bytes (2 per byte,
+    // nibble-packed). Two qs loads instead of four via dequantize().
+    const float centroids[16] = float[16](
+        -0.241529, -0.182877, -0.143016, -0.111036,
+        -0.083292, -0.058050, -0.034299, -0.011349,
+         0.011349,  0.034299,  0.058050,  0.083292,
+         0.111036,  0.143016,  0.182877,  0.241529
+    );
+
+    const uint b0 = uint(data_a[a_offset + ib].qs[iqs / 2    ]);
+    const uint b1 = uint(data_a[a_offset + ib].qs[iqs / 2 + 1]);
+
+    const uint idx0 = (b0     ) & 0xF;
+    const uint idx1 = (b0 >> 4) & 0xF;
+    const uint idx2 = (b1     ) & 0xF;
+    const uint idx3 = (b1 >> 4) & 0xF;
+
+    return vec4(centroids[idx0], centroids[idx1], centroids[idx2], centroids[idx3]);
 }
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(float(data_a[a_offset + ib].norm), 0);

@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           $SHORT_SHA = git rev-parse --short HEAD
-          "tag=turboquant-$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$((Get-Content TURBOQUANT_VERSION -Raw).Trim())-$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "short_sha=$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: ccache
@@ -174,7 +174,7 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "TurboQuant nightly (${{ steps.version.outputs.short_sha }})"
+          name: "TurboQuant nightly ${{ steps.version.outputs.tag }}"
           append_body: true
           body: |
             ## TurboQuant KV Cache — Windows x64 (${{ matrix.variant }})
@@ -239,7 +239,7 @@ jobs:
         shell: pwsh
         run: |
           $SHORT_SHA = git rev-parse --short HEAD
-          "tag=turboquant-$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$((Get-Content TURBOQUANT_VERSION -Raw).Trim())-$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "short_sha=$SHORT_SHA" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: ccache
@@ -247,6 +247,12 @@ jobs:
         with:
           key: turboquant-windows-arm64-${{ matrix.variant }}
           evict-old-files: 1d
+
+      # windows-2025 ships VS 2026 (MSVC STL 14.52), whose yvals_core.h refuses clang < 22 (STL1000)
+      - name: Install LLVM 22
+        run: |
+          choco install llvm --version=22.1.8 -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
 
       - name: Install Ninja
         run: choco install ninja -y
