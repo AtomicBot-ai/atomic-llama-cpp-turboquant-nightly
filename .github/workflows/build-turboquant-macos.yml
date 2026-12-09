@@ -5,13 +5,20 @@ on:
   push:
     branches:
       - feature/turboquant-kv-cache
+    # Keep this list identical in every build-turboquant-*.yml: one push must build every platform into the same turboquant-<sha> release.
     paths:
-      - '.github/workflows/build-turboquant-macos.yml'
+      - '.github/workflows/build-turboquant-*.yml'
+      - '.github/actions/windows-setup-cuda/**'
+      - '.github/actions/windows-code-sign/**'
       - '**/CMakeLists.txt'
       - '**/*.h'
       - '**/*.hpp'
       - '**/*.c'
       - '**/*.cpp'
+      - '**/*.cu'
+      - '**/*.cuh'
+      - '**/*.comp'
+      - '**/*.glsl'
       - '**/*.metal'
 
 concurrency:
@@ -25,7 +32,7 @@ env:
 
 jobs:
   macOS-arm64-metal:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     permissions:
       contents: write
 
@@ -37,7 +44,7 @@ jobs:
         id: version
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
-          TAG="turboquant-macos-arm64-${SHORT_SHA}"
+          TAG="$(tr -d '[:space:]' < TURBOQUANT_VERSION)-${SHORT_SHA}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
@@ -74,6 +81,9 @@ jobs:
           sysctl -a
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ARM_ARCH=armv8.4-a+dotprod \
             -DBUILD_SHARED_LIBS=OFF \
             -DLLAMA_CURL=OFF \
             -DLLAMA_OPENSSL=OFF \
@@ -185,11 +195,10 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "TurboQuant macOS ARM64 (${{ steps.version.outputs.short_sha }})"
+          name: "TurboQuant nightly ${{ steps.version.outputs.tag }}"
+          append_body: true
           body: |
             ## TurboQuant KV Cache — macOS ARM64 (Metal)
-
-            Built from `feature/turboquant-kv-cache` branch at commit `${{ steps.version.outputs.short_sha }}`.
 
             ### What's included
             - `llama-server` with `--cache-type-k turbo3` / `turbo4` support

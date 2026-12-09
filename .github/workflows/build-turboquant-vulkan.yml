@@ -5,15 +5,21 @@ on:
   push:
     branches:
       - feature/turboquant-kv-cache
+    # Keep this list identical in every build-turboquant-*.yml: one push must build every platform into the same turboquant-<sha> release.
     paths:
-      - '.github/workflows/build-turboquant-vulkan.yml'
+      - '.github/workflows/build-turboquant-*.yml'
+      - '.github/actions/windows-setup-cuda/**'
+      - '.github/actions/windows-code-sign/**'
       - '**/CMakeLists.txt'
       - '**/*.h'
       - '**/*.hpp'
       - '**/*.c'
       - '**/*.cpp'
+      - '**/*.cu'
+      - '**/*.cuh'
       - '**/*.comp'
       - '**/*.glsl'
+      - '**/*.metal'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref && github.ref || github.run_id }}
@@ -38,7 +44,7 @@ jobs:
         id: version
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
-          TAG="turboquant-linux-x64-vulkan-${SHORT_SHA}"
+          TAG="$(tr -d '[:space:]' < TURBOQUANT_VERSION)-${SHORT_SHA}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 
@@ -119,11 +125,10 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "TurboQuant Linux x64 Vulkan (${{ steps.version.outputs.short_sha }})"
+          name: "TurboQuant nightly ${{ steps.version.outputs.tag }}"
+          append_body: true
           body: |
             ## TurboQuant KV Cache — Linux x64 (Vulkan)
-
-            Built from `feature/turboquant-kv-cache` branch at commit `${{ steps.version.outputs.short_sha }}`.
 
             ### What's included
             - `llama-server` with `--cache-type-k turbo3` / `turbo4` support
